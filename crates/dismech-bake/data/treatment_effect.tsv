@@ -1,0 +1,15 @@
+# treatment_effect.tsv — `treatments[].target_mechanisms[].treatment_effect`
+# source_token	predicate
+# Port of treatment_edge_predicate (graph.py:120-143). Only the two negative
+# claims change the predicate; everything else, a missing value included, stays
+# on `targets`, as upstream does.
+# Measured 2026-12-30 (4,984 files): 7 distinct values, 8,052 occurrences —
+# INHIBITS 4,585, MODULATES 1,564, BYPASSES 910, RESTORES 751, ACTIVATES 154,
+# NO_EFFECT 72, EXACERBATES 16. Corpus == this table (0 unmatched).
+INHIBITS	targets
+MODULATES	targets
+BYPASSES	targets
+RESTORES	targets
+ACTIVATES	targets
+NO_EFFECT	no_effect_on
+EXACERBATES	worsens

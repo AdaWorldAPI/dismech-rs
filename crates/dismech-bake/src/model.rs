@@ -17,8 +17,7 @@
 //!    without re-deriving this parse.
 //!
 //! `monarch-initiative/dismech` (the real upstream; the `AdaWorldAPI/dismech`
-//! fork's default branch is STALE and carries no `kb/` corpus at all --
-//! confirmed 2026-08-17, do not clone the fork) DOES ship a real Python
+//! fork lacked the corpus in August 2026 and is synced since 2026-12-30) DOES ship a real Python
 //! resolver application (`src/dismech/graph.py::build_causal_graph`,
 //! falsified against 1,903 committed `pathographs/MONDO_*.json` oracle
 //! files) -- an earlier "no separate resolver application, tooling only"

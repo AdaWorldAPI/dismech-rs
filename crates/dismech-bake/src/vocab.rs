@@ -10,8 +10,9 @@
 //! |---|---:|---|
 //! | `causal_link_type` | 4 | CLOSED — corpus == table |
 //! | `environmental_effect` | 5 | CLOSED — corpus == table |
+//! | `treatment_effect` | 7 | CLOSED — corpus == table (2026-12-30, 4,984 files) |
 //! | `relationship` | 12 | OPEN — 6 outside the ported table |
-//! | `supports` | 5 | OPEN — `WRONG_STATEMENT` outside the ported 4 |
+//! | `supports` | 3 | CLOSED since upstream cut it to SUPPORT / REFUTE / NO_EVIDENCE (re-measured 2026-12-30; 5 before) |
 //! | `association` | **1,309** | unbounded (32% of occurrences unique) |
 //! | `category` | **440** | unbounded (`Neurologic` 2,457 / `Neurological` 1,567) |
 //! | `assertion_type` | 28 | unbounded (`structured_disease_record` 99 / `Structured disease record` 12) |
@@ -169,6 +170,8 @@ impl VocabTable {
 pub const CAUSAL_LINK_TYPE_TSV: &str = include_str!("../data/causal_link_type.tsv");
 /// The `environmental_effect.tsv` table text.
 pub const ENVIRONMENTAL_EFFECT_TSV: &str = include_str!("../data/environmental_effect.tsv");
+/// The `treatment_effect.tsv` table text.
+pub const TREATMENT_EFFECT_TSV: &str = include_str!("../data/treatment_effect.tsv");
 /// The `model_relationship.tsv` table text.
 pub const MODEL_RELATIONSHIP_TSV: &str = include_str!("../data/model_relationship.tsv");
 
@@ -317,27 +320,36 @@ pub fn unknown_tokens(doc: &crate::model::Disorder) -> Vec<UnknownToken> {
     let clt = VocabTable::parse(CAUSAL_LINK_TYPE_TSV, false).expect("committed table parses");
     let env = VocabTable::parse(ENVIRONMENTAL_EFFECT_TSV, false).expect("committed table parses");
     let rel = VocabTable::parse(MODEL_RELATIONSHIP_TSV, true).expect("committed table parses");
+    let trt = VocabTable::parse(TREATMENT_EFFECT_TSV, false).expect("committed table parses");
+    let tables = Tables { clt, env, rel, trt };
     let mut found = std::collections::BTreeSet::new();
     for (k, v) in doc {
-        scan_pair(k, v, &clt, &env, &rel, &mut found);
-        walk(v, &clt, &env, &rel, &mut found);
+        scan_pair(k, v, &tables, &mut found);
+        walk(v, &tables, &mut found);
     }
     found.into_iter().collect()
+}
+
+/// The committed tables one scan consults.
+struct Tables {
+    clt: VocabTable,
+    env: VocabTable,
+    rel: VocabTable,
+    trt: VocabTable,
 }
 
 fn scan_pair(
     key: &str,
     v: &serde_yaml::Value,
-    clt: &VocabTable,
-    env: &VocabTable,
-    rel: &VocabTable,
+    tables: &Tables,
     out: &mut std::collections::BTreeSet<UnknownToken>,
 ) {
     let Some(val) = v.as_str() else { return };
     let table = match key {
-        "causal_link_type" => Some(("causal_link_type", clt)),
-        "environmental_effect" => Some(("environmental_effect", env)),
-        "relationship" => Some(("relationship", rel)),
+        "causal_link_type" => Some(("causal_link_type", &tables.clt)),
+        "environmental_effect" => Some(("environmental_effect", &tables.env)),
+        "relationship" => Some(("relationship", &tables.rel)),
+        "treatment_effect" => Some(("treatment_effect", &tables.trt)),
         _ => None,
     };
     if let Some((field, t)) = table {
@@ -352,23 +364,21 @@ fn scan_pair(
 
 fn walk(
     node: &serde_yaml::Value,
-    clt: &VocabTable,
-    env: &VocabTable,
-    rel: &VocabTable,
+    tables: &Tables,
     out: &mut std::collections::BTreeSet<UnknownToken>,
 ) {
     match node {
         serde_yaml::Value::Mapping(m) => {
             for (k, v) in m {
                 if let Some(key) = k.as_str() {
-                    scan_pair(key, v, clt, env, rel, out);
+                    scan_pair(key, v, tables, out);
                 }
-                walk(v, clt, env, rel, out);
+                walk(v, tables, out);
             }
         }
         serde_yaml::Value::Sequence(s) => {
             for it in s {
-                walk(it, clt, env, rel, out);
+                walk(it, tables, out);
             }
         }
         _ => {}
@@ -528,7 +538,7 @@ mod tests {
     #[test]
     fn the_scanner_reports_drift_and_stays_silent_on_clean_input() {
         let clean: crate::model::Disorder = serde_yaml::from_str(
-            "pathophysiology:\n- downstream:\n  - causal_link_type: DIRECT\n    relationship: PERTURBS\n",
+            "pathophysiology:\n- downstream:\n  - causal_link_type: DIRECT\n    relationship: PERTURBS\ntreatments:\n- target_mechanisms:\n  - treatment_effect: NO_EFFECT\n",
         )
         .unwrap();
         assert_eq!(
@@ -538,21 +548,20 @@ mod tests {
         );
 
         let drifted: crate::model::Disorder = serde_yaml::from_str(
-            "pathophysiology:\n- downstream:\n  - causal_link_type: PROBABLY_DIRECT\n    relationship: READOUT_OF\n",
+            "pathophysiology:\n- downstream:\n  - causal_link_type: PROBABLY_DIRECT\n    relationship: READOUT_OF\ntreatments:\n- target_mechanisms:\n  - treatment_effect: CURES\n",
         )
         .unwrap();
         let got = unknown_tokens(&drifted);
-        assert_eq!(
-            got.len(),
-            2,
-            "both drifted values must be reported: {got:?}"
-        );
+        assert_eq!(got.len(), 3, "all drifted values must be reported: {got:?}");
         assert!(got
             .iter()
             .any(|t| t.field == "causal_link_type" && t.value == "PROBABLY_DIRECT"));
         assert!(got
             .iter()
             .any(|t| t.field == "relationship" && t.value == "READOUT_OF"));
+        assert!(got
+            .iter()
+            .any(|t| t.field == "treatment_effect" && t.value == "CURES"));
     }
 
     /// A document repeating one bad token many times reports it ONCE.

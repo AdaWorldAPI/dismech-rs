@@ -2,7 +2,7 @@
 
 > Mutable "what exists now." Updated in place, not append-only (contrast
 > `PR_ARC_INVENTORY.md` and `EPIPHANIES.md`, which are append-only ledgers).
-> Last updated: 2026-08-21 (PR #8 merged, `fd64453`).
+> Last updated: 2026-12-30 (resolver brought up to upstream `b373d25d`).
 
 ## Repository
 
@@ -14,6 +14,21 @@ identity, phenotype, treatment, biochemical, and genetic content). Carries
 
 Created 2026-08-17. First commit `b91d6a1` on `main`: "dismech-bake: real
 transcode of monarch-initiative/dismech disorder identity."
+
+## 2026-12-30 — the resolver follows upstream `b373d25d`
+
+- New: `data/treatment_effect.tsv` (7 values, closed), `no_effect_on` /
+  `worsens` / `has_regulatory_target` predicates, `examples/graph_dump.rs`.
+- **Checked** against upstream's own builder, 4,984 files, every node, edge and
+  description: identical except *Pulpitis* (random in upstream itself).
+- **Corpus now:** 4,984 files, 0 parse errors; 165,223 nodes, 133,260 edges, 43
+  orphan targets; 4,909 rows (98.5%) with a MONDO number, 75 with a fallback.
+- **Link types:** `40,582 / 8,380 / 24,258 / 977` = 74,197. KNOWN with a named
+  mediator 3,664 (43.7%) over 849 diseases, label only 4,716; 226 UNKNOWN
+  intermediates that do name one. `supports` is down to SUPPORT / REFUTE /
+  NO_EVIDENCE.
+- The three new predicates have no number in the OGAR vocabulary yet; see
+  `TECH_DEBT.md`. Counts further down are from August.
 
 ## 2026-08-21 — #8 MERGED (`fd64453`) — vocab-as-config + the oracle census
 

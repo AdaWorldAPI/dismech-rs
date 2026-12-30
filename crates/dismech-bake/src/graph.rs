@@ -7,8 +7,9 @@
 //! This is a **direct, line-for-line port against the real upstream Python
 //! source**, read in full from a fresh checkout of
 //! `https://github.com/monarch-initiative/dismech` at
-//! `src/dismech/graph.py` (2026-08-18) -- not a paraphrase of a summary of
-//! that file. Every predicate string, every field populated (or
+//! `src/dismech/graph.py` (first 2026-08-18; brought up to upstream commit
+//! `b373d25d` on 2026-12-30, so line ranges cited below without a commit are
+//! the August ones) -- not a paraphrase of a summary of that file. Every predicate string, every field populated (or
 //! deliberately left `None`) on an `Edge`, and every gene-key-matching rule
 //! below is a transcription of that source, with the exact source line
 //! range cited in each function's doc comment so a reviewer can re-check
@@ -109,9 +110,8 @@ pub struct NodeInfo {
 /// which of the eight edge-collecting passes produced it -- see each
 /// `collect_*_edges` function below for the exact field set that pass
 /// fills in, matching the corresponding Python block precisely (e.g.
-/// treatment `target_mechanisms` edges populate ONLY source/target/
-/// predicate/source_type, per `graph.py:483-492`; no description, no
-/// evidence-derived field, nothing else).
+/// treatment `target_mechanisms` edges populate source/target/predicate/
+/// source_type/description and nothing else).
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub source: String,
@@ -203,6 +203,18 @@ fn truthy_str(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
     map.get(key)
         .and_then(value_to_string)
         .filter(|s| !s.trim().is_empty())
+}
+
+/// Python truthiness of a YAML value, for bare `if item.get(key):` guards.
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Sequence(s)) => !s.is_empty(),
+        Some(Value::Mapping(m)) => !m.is_empty(),
+        Some(_) => true,
+    }
 }
 
 /// A presence-only string read: `"name" in item` (key exists, value not
@@ -300,15 +312,31 @@ fn name_lookup_key(v: Option<&Value>) -> HashSet<String> {
     keys
 }
 
-/// Port of `_gene_lookup_keys` (`graph.py:176-191`).
-fn gene_lookup_keys(item: &serde_yaml::Mapping, allow_name_fallback: bool) -> HashSet<String> {
+/// Port of `_gene_lookup_keys`.
+///
+/// `include_genetic_context` also reads the gene a mechanism records under
+/// `genetic_context`. The bare-name fallback is off for an item that describes
+/// `affected_regions`: a short regional name such as `ZRS` is not a gene.
+fn gene_lookup_keys(
+    item: &serde_yaml::Mapping,
+    allow_name_fallback: bool,
+    include_genetic_context: bool,
+) -> HashSet<String> {
     let mut keys = HashSet::new();
     keys.extend(descriptor_lookup_keys(item.get("gene")));
     keys.extend(descriptor_lookup_keys(item.get("gene_term")));
     for gene in as_seq(item.get("genes")) {
         keys.extend(descriptor_lookup_keys(Some(gene)));
     }
-    if allow_name_fallback && keys.is_empty() {
+    if include_genetic_context {
+        if let Some(context) = item.get("genetic_context").and_then(as_map) {
+            keys.extend(descriptor_lookup_keys(context.get("gene")));
+            for gene in as_seq(context.get("genes")) {
+                keys.extend(descriptor_lookup_keys(Some(gene)));
+            }
+        }
+    }
+    if allow_name_fallback && keys.is_empty() && !truthy(item.get("affected_regions")) {
         keys.extend(name_lookup_key(item.get("name")));
     }
     keys
@@ -332,8 +360,14 @@ fn coerce_string_list(v: Option<&Value>) -> Vec<String> {
     }
 }
 
-const NON_CONTRIBUTING_RELATIONSHIP_TYPES: &[&str] =
-    &["BIOMARKER", "DISPUTED", "MODIFIER", "PROTECTIVE", "UNKNOWN"];
+const NON_CONTRIBUTING_RELATIONSHIP_TYPES: &[&str] = &[
+    "BIOMARKER",
+    "DISPUTED",
+    "MODIFIER",
+    "PROTECTIVE",
+    "REFUTED",
+    "UNKNOWN",
+];
 const NON_CONTRIBUTING_ASSOCIATION_WORDS: &[&str] = &[
     "biomarker",
     "disputed",
@@ -479,6 +513,39 @@ fn environmental_predicate(effect: Option<&str>) -> &'static str {
     }
 }
 
+/// Port of `treatment_edge_predicate`. A treatment curated as not working, or
+/// as making the mechanism worse, must never read as a `targets` link. The
+/// vocabulary is `data/treatment_effect.tsv`; a test holds the two together.
+fn treatment_predicate(effect: Option<&str>) -> &'static str {
+    match effect {
+        Some("NO_EFFECT") => "no_effect_on",
+        Some("EXACERBATES") => "worsens",
+        _ => DEFAULT_TREATMENT_PREDICATE,
+    }
+}
+
+const DEFAULT_TREATMENT_PREDICATE: &str = "targets";
+
+/// Port of `negated_treatment_targets`: targets whose EVERY link from this
+/// treatment is a negative claim. A `target_phenotypes` row resolving to one of
+/// them would draw a `treats` arrow the entry itself denies, so it is omitted.
+fn negated_treatment_targets(treatment: &serde_yaml::Mapping) -> BTreeSet<String> {
+    let (mut negative, mut other) = (BTreeSet::new(), BTreeSet::new());
+    for link in as_seq(treatment.get("target_mechanisms")) {
+        let Some(link) = as_map(link) else { continue };
+        let Some(target) = link.get("target").and_then(value_to_string) else {
+            continue;
+        };
+        let predicate = treatment_predicate(link.get("treatment_effect").and_then(Value::as_str));
+        if predicate == DEFAULT_TREATMENT_PREDICATE {
+            other.insert(target);
+        } else {
+            negative.insert(target);
+        }
+    }
+    negative.difference(&other).cloned().collect()
+}
+
 /// Port of `model_edge_predicate` (`graph.py:111-117`).
 fn model_edge_predicate(relationship: Option<&str>) -> &'static str {
     match relationship.map(str::to_uppercase).as_deref() {
@@ -524,8 +591,13 @@ pub fn build_causal_graph(doc: &Disorder) -> CausalGraph {
     let phenotype_lookup =
         build_section_lookup(as_seq(doc.get("phenotypes")), Some("phenotype_term"));
 
-    let pathophysiology_by_gene_key = index_by_gene_key(as_seq(doc.get("pathophysiology")), false);
-    let genetic_nodes_by_gene_key = index_by_gene_key(as_seq(doc.get("genetic")), true);
+    // A genetic record is a gene-level claim and also reaches a mechanism that
+    // names its gene under `genetic_context`. A variant is one event and keeps
+    // the narrower index.
+    let pathophysiology = as_seq(doc.get("pathophysiology"));
+    let pathophysiology_by_gene_key = index_by_gene_key(pathophysiology, false, false);
+    let pathophysiology_by_gene_key_with_context = index_by_gene_key(pathophysiology, false, true);
+    let genetic_nodes_by_gene_key = index_by_gene_key(as_seq(doc.get("genetic")), true, false);
 
     collect_pathophysiology_downstream_edges(doc, &mut graph);
     collect_phenotype_sequelae_edges(doc, &mut graph);
@@ -536,7 +608,11 @@ pub fn build_causal_graph(doc: &Disorder) -> CausalGraph {
     collect_computational_model_edges(doc, &mut graph);
     collect_biochemical_readout_edges(doc, &mut graph);
     collect_phenotype_reports_on_edges(doc, &mut graph);
-    collect_genetic_contributes_to_edges(doc, &mut graph, &pathophysiology_by_gene_key);
+    collect_genetic_contributes_to_edges(
+        doc,
+        &mut graph,
+        &pathophysiology_by_gene_key_with_context,
+    );
     collect_variant_edges(
         doc,
         &mut graph,
@@ -644,6 +720,7 @@ fn collect_variant_nodes(doc: &Disorder, graph: &mut CausalGraph) {
 fn index_by_gene_key(
     items: &[Value],
     allow_name_fallback: bool,
+    include_genetic_context: bool,
 ) -> HashMap<String, BTreeSet<String>> {
     let mut index: HashMap<String, BTreeSet<String>> = HashMap::new();
     for item in items {
@@ -651,11 +728,20 @@ fn index_by_gene_key(
         let Some(source) = truthy_str(map, "name") else {
             continue;
         };
-        for key in gene_lookup_keys(map, allow_name_fallback) {
+        for key in gene_lookup_keys(map, allow_name_fallback, include_genetic_context) {
             index.entry(key).or_default().insert(source.clone());
         }
     }
     index
+}
+
+/// Every node name any of the keys leads to.
+fn lookup(index: &HashMap<String, BTreeSet<String>>, keys: &HashSet<String>) -> BTreeSet<String> {
+    keys.iter()
+        .filter_map(|key| index.get(key))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// `graph.py:392-419` -- pathophysiology `downstream[]` -> `causes` edges.
@@ -753,11 +839,11 @@ fn collect_environmental_edges(doc: &Disorder, graph: &mut CausalGraph) {
     }
 }
 
-/// `graph.py:475-507` -- treatments produce TWO independent edge kinds:
-/// `target_mechanisms[]` -> `targets` (bare: no description, no other
-/// field -- `graph.py:483-492` populates nothing else), and
+/// Treatments produce two edge kinds: `target_mechanisms[]` -> the predicate
+/// [`treatment_predicate`] gives, with the link's description, and
 /// `target_phenotypes[]` -> `treats`, resolved by name/term against the
-/// phenotype lookup (`graph.py:494-507`).
+/// phenotype lookup and left out where the entry itself denies the effect
+/// ([`negated_treatment_targets`]).
 fn collect_treatment_edges(
     doc: &Disorder,
     graph: &mut CausalGraph,
@@ -775,13 +861,17 @@ fn collect_treatment_edges(
             let Some(target) = tmap.get("target").and_then(value_to_string) else {
                 continue;
             };
-            graph.edges.push(Edge::minimal(
-                source.clone(),
-                target,
-                "targets",
-                NodeType::Treatment,
-            ));
+            let predicate =
+                treatment_predicate(tmap.get("treatment_effect").and_then(Value::as_str));
+            graph.edges.push(Edge {
+                description: tmap
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                ..Edge::minimal(source.clone(), target, predicate, NodeType::Treatment)
+            });
         }
+        let negated = negated_treatment_targets(map);
         for descriptor in as_seq(map.get("target_phenotypes")) {
             if as_map(descriptor).is_none() {
                 continue;
@@ -789,6 +879,9 @@ fn collect_treatment_edges(
             let Some(target) = resolve_descriptor_target(descriptor, phenotype_lookup) else {
                 continue;
             };
+            if negated.contains(&target) {
+                continue;
+            }
             graph.edges.push(Edge::minimal(
                 source.clone(),
                 target,
@@ -985,12 +1078,10 @@ fn collect_genetic_contributes_to_edges(
         if !genetic_item_infers_mechanism_edges(map) {
             continue;
         }
-        let mut targets: BTreeSet<String> = BTreeSet::new();
-        for key in gene_lookup_keys(map, true) {
-            if let Some(names) = pathophysiology_by_gene_key.get(&key) {
-                targets.extend(names.iter().cloned());
-            }
-        }
+        let targets = lookup(
+            pathophysiology_by_gene_key,
+            &gene_lookup_keys(map, true, false),
+        );
         for target in targets {
             graph.edges.push(Edge::minimal(
                 source.clone(),
@@ -1002,13 +1093,13 @@ fn collect_genetic_contributes_to_edges(
     }
 }
 
-/// `graph.py:653-689` -- variant edges. If the variant's gene key(s)
-/// resolve to a genetic-section node (or it has a `genetic[]`-nested
-/// parent), emit `variant_of` edges to those genetic nodes and STOP (the
-/// `continue` at `graph.py:675` means the mechanism-target branch below is
-/// never reached for a variant that resolved a genetic target). Otherwise
-/// fall back to `contributes_to` edges against matching pathophysiology
-/// nodes.
+/// Variant edges: `variant_of` the genetic nodes the variant matches (its
+/// `genetic[]` parent included), else `contributes_to` the mechanisms with its
+/// gene, plus `has_regulatory_target` for a named `regulatory_target_gene`.
+///
+/// A variant that names a regulatory target need not overlap the gene it is
+/// listed under, so there the parent alone is no `variant_of` claim. The
+/// variant's own name is never a gene key.
 fn collect_variant_edges(
     doc: &Disorder,
     graph: &mut CausalGraph,
@@ -1019,42 +1110,38 @@ fn collect_variant_edges(
         let Some(source) = truthy_str(&variant, "name") else {
             continue;
         };
+        let keys = gene_lookup_keys(&variant, false, false);
+        let regulatory = variant.get("regulatory_target_gene");
 
-        let mut genetic_targets: BTreeSet<String> = BTreeSet::new();
-        if let Some(parent) = &parent_name {
-            genetic_targets.insert(parent.clone());
+        let mut genetic_targets = lookup(genetic_nodes_by_gene_key, &keys);
+        if let (Some(parent), false) = (parent_name, truthy(regulatory)) {
+            genetic_targets.insert(parent);
         }
-        for key in gene_lookup_keys(&variant, false) {
-            if let Some(names) = genetic_nodes_by_gene_key.get(&key) {
-                genetic_targets.extend(names.iter().cloned());
-            }
+        let mut mechanism_targets = if genetic_targets.is_empty() {
+            lookup(pathophysiology_by_gene_key, &keys)
+        } else {
+            BTreeSet::new()
+        };
+
+        let regulatory_keys = descriptor_lookup_keys(regulatory);
+        let regulatory_targets = lookup(genetic_nodes_by_gene_key, &regulatory_keys);
+        if regulatory_targets.is_empty() {
+            mechanism_targets.extend(lookup(pathophysiology_by_gene_key, &regulatory_keys));
         }
 
-        if !genetic_targets.is_empty() {
-            for target in genetic_targets {
+        for (targets, predicate) in [
+            (genetic_targets, "variant_of"),
+            (regulatory_targets, "has_regulatory_target"),
+            (mechanism_targets, "contributes_to"),
+        ] {
+            for target in targets {
                 graph.edges.push(Edge::minimal(
                     source.clone(),
                     target,
-                    "variant_of",
+                    predicate,
                     NodeType::Genetic,
                 ));
             }
-            continue;
-        }
-
-        let mut mechanism_targets: BTreeSet<String> = BTreeSet::new();
-        for key in gene_lookup_keys(&variant, false) {
-            if let Some(names) = pathophysiology_by_gene_key.get(&key) {
-                mechanism_targets.extend(names.iter().cloned());
-            }
-        }
-        for target in mechanism_targets {
-            graph.edges.push(Edge::minimal(
-                source.clone(),
-                target,
-                "contributes_to",
-                NodeType::Genetic,
-            ));
         }
     }
 }
@@ -1220,8 +1307,7 @@ biochemical:
             .starts_with("2-methylbutyrylcarnitine"));
     }
 
-    /// Real treatment shape: `target_mechanisms[]` (bare `targets` edge,
-    /// no description) + `target_phenotypes[]` (resolved by descriptor
+    /// Real treatment shape: `target_mechanisms[]` (a `targets` edge) + `target_phenotypes[]` (resolved by descriptor
     /// against the phenotype lookup, `treats` edge) -- both from the same
     /// treatment item, trimmed from `22q11.2_Deletion_Syndrome.yaml`.
     #[test]
@@ -1243,6 +1329,7 @@ treatments:
   description: Congenital cardiac lesions require cardiology assessment.
   target_mechanisms:
   - target: Thymic developmental impairment
+    description: Supports thymic function.
   target_phenotypes:
   - preferred_term: Conotruncal defect
     term:
@@ -1258,9 +1345,9 @@ treatments:
             .find(|e| e.predicate == "targets")
             .expect("one targets edge");
         assert_eq!(targets_edge.target, "Thymic developmental impairment");
-        assert!(
-            targets_edge.description.is_none(),
-            "target_mechanisms edges carry no description"
+        assert_eq!(
+            targets_edge.description.as_deref(),
+            Some("Supports thymic function.")
         );
 
         let treats_edge = graph
@@ -1379,6 +1466,143 @@ animal_models:
         assert!(graph
             .nodes
             .contains_key("Tbx1 heterozygous knockout Mus musculus"));
+    }
+
+    fn edges(yaml: &str) -> Vec<(String, String, String)> {
+        build_causal_graph(&parse_disorder_raw(yaml.as_bytes()).unwrap())
+            .edges
+            .into_iter()
+            .map(|e| (e.source, e.target, e.predicate))
+            .collect()
+    }
+
+    fn has(edges: &[(String, String, String)], want: (&str, &str, &str)) -> bool {
+        edges
+            .iter()
+            .any(|(s, t, p)| (s.as_str(), t.as_str(), p.as_str()) == want)
+    }
+
+    /// The medically relevant one: a treatment that does nothing, or harms,
+    /// must never read as one that acts on the mechanism.
+    #[test]
+    fn a_negative_treatment_effect_is_never_a_targets_link() {
+        let got = edges(
+            r#"
+pathophysiology: [{name: M}, {name: N}, {name: O}]
+treatments:
+- name: T
+  target_mechanisms:
+  - {target: M, treatment_effect: NO_EFFECT}
+  - {target: N, treatment_effect: EXACERBATES}
+  - {target: O, treatment_effect: INHIBITS}
+"#,
+        );
+        assert_eq!(got.len(), 3);
+        assert!(has(&got, ("T", "M", "no_effect_on")));
+        assert!(has(&got, ("T", "N", "worsens")));
+        assert!(has(&got, ("T", "O", "targets")));
+    }
+
+    /// `treats` is dropped only where every link to that target is negative.
+    #[test]
+    fn a_denied_target_gets_no_treats_link() {
+        let got = edges(
+            r#"
+phenotypes: [{name: Seizure}, {name: Ataxia}]
+treatments:
+- name: T
+  target_mechanisms:
+  - {target: Seizure, treatment_effect: NO_EFFECT}
+  - {target: Ataxia, treatment_effect: NO_EFFECT}
+  - {target: Ataxia, treatment_effect: INHIBITS}
+  target_phenotypes: [{preferred_term: Seizure}, {preferred_term: Ataxia}]
+"#,
+        );
+        assert!(!has(&got, ("T", "Seizure", "treats")));
+        assert!(has(&got, ("T", "Ataxia", "treats")));
+    }
+
+    /// The resolver's predicate and the committed table say the same thing.
+    #[test]
+    fn treatment_predicates_match_the_committed_table() {
+        let table =
+            crate::vocab::VocabTable::parse(crate::vocab::TREATMENT_EFFECT_TSV, false).unwrap();
+        assert_eq!(table.len(), 7);
+        for token in table.tokens() {
+            assert_eq!(table.get(token), Some(treatment_predicate(Some(token))));
+        }
+    }
+
+    /// A gene record reaches a mechanism through `genetic_context`; a variant
+    /// does not, and a refuted gene reaches nothing.
+    #[test]
+    fn genetic_context_serves_gene_records_only() {
+        let yaml = |rel: &str| {
+            format!(
+                r#"
+pathophysiology:
+- name: Lesion
+  genetic_context: {{gene: {{preferred_term: FOO}}}}
+genetic: [{{name: FOO, relationship_type: {rel}}}]
+variants:
+- {{name: v1, gene: {{preferred_term: FOO}}}}
+"#
+            )
+        };
+        let got = edges(&yaml("CAUSATIVE"));
+        assert!(has(&got, ("FOO", "Lesion", "contributes_to")));
+        assert!(has(&got, ("v1", "FOO", "variant_of")));
+        assert!(!has(&got, ("v1", "Lesion", "contributes_to")));
+        assert!(!has(
+            &edges(&yaml("REFUTED")),
+            ("FOO", "Lesion", "contributes_to")
+        ));
+    }
+
+    /// With no genetic record to attach to, a variant still does not reach a
+    /// mechanism that only names its gene as context.
+    #[test]
+    fn a_variant_does_not_reach_a_mechanism_through_context() {
+        let yaml = |slot: &str| {
+            format!(
+                "pathophysiology: [{{name: M, {slot}}}]\nvariants: [{{name: v1, gene: {{preferred_term: FOO}}}}]\n"
+            )
+        };
+        assert!(edges(&yaml("genetic_context: {gene: {preferred_term: FOO}}")).is_empty());
+        assert!(has(
+            &edges(&yaml("gene: {preferred_term: FOO}")),
+            ("v1", "M", "contributes_to")
+        ));
+    }
+
+    /// A short regional name is not a gene symbol.
+    #[test]
+    fn a_regional_record_is_not_keyed_by_its_name() {
+        let yaml = |extra: &str| {
+            format!(
+                "pathophysiology: [{{name: M, gene: {{preferred_term: ZRS}}}}]\ngenetic: [{{name: ZRS{extra}}}]\n"
+            )
+        };
+        assert!(has(&edges(&yaml("")), ("ZRS", "M", "contributes_to")));
+        assert!(edges(&yaml(", affected_regions: [{name: r}]")).is_empty());
+    }
+
+    /// A variant listed under one gene but regulating another.
+    #[test]
+    fn a_regulatory_target_replaces_the_parent_claim() {
+        let got = edges(
+            r#"
+genetic:
+- name: SHH
+- name: LMBR1
+  variants:
+  - {name: v1, regulatory_target_gene: {preferred_term: SHH}}
+  - {name: v2}
+"#,
+        );
+        assert!(has(&got, ("v1", "SHH", "has_regulatory_target")));
+        assert!(!has(&got, ("v1", "LMBR1", "variant_of")));
+        assert!(has(&got, ("v2", "LMBR1", "variant_of")));
     }
 
     /// Anti-vacuity: an entirely empty document must resolve to zero

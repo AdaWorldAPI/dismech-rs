@@ -15,6 +15,14 @@
 
 ---
 
+## 2026-12-30 — resolver brought up to upstream `b373d25d` (orchestrator, no agents)
+
+Ported the builder rules upstream added since August, with 7 new tests (40
+green, clippy and fmt clean). Eleven rules broken on purpose, each caught by a
+test. Compared with upstream's builder over all 4,984 files: identical except
+*Pulpitis*, which is random upstream. Corrected the "fork is stale" and corpus
+size statements in `CLAUDE.md`, `lib.rs`, `model.rs`, `vocab.rs`.
+
 ## 2026-08-19 — ownership correction applied to causal-graph-soa-integration-v1 (orchestrator, no agents)
 
 Operator ruling: this repo is the ORACLE, not the integration surface.

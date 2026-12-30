@@ -11,11 +11,9 @@
 //! ## Source, precisely (2026-08-17 — read this before re-cloning)
 //!
 //! **Source is `https://github.com/monarch-initiative/dismech` — the real
-//! upstream.** `AdaWorldAPI/dismech` is a fork whose default branch is
-//! STALE and carries no `kb/` corpus directory at all (confirmed by a
-//! fresh shallow clone: `app/`, `cache/`, `data/`, `docs/`, `attic/`,
-//! `dashboard/` only). Do not clone the fork expecting the corpus; use the
-//! monarch-initiative original.
+//! upstream.** `AdaWorldAPI/dismech` is a fork. It was stale and carried
+//! no `kb/` corpus in August 2026; since 2026-12-30 it is synced and equals
+//! upstream at `b373d25d`. Compare the two heads before relying on the fork.
 //!
 //! ## Scope
 //!

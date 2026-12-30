@@ -7,6 +7,18 @@
 
 ---
 
+## OPEN — three upstream predicates have no OGAR number
+
+**Dated:** 2026-12-30
+
+`no_effect_on` (72 edges), `worsens` (16) and `has_regulatory_target` (30) are
+new upstream. `ogar-dismech` numbers 19 predicates and does not have these. The
+resolver here emits them by name; a consumer that needs numbers must skip them.
+It must not map `no_effect_on` or `worsens` to `targets`: that turns "does not
+work" and "makes it worse" into "acts on". Numbering is OGAR's decision.
+
+---
+
 ## ~~OPEN — `0x0333` classid is not yet collision-guarded on the OGAR side~~ RESOLVED 2026-08-17
 
 **Dated:** 2026-08-17 (opened and resolved same day)

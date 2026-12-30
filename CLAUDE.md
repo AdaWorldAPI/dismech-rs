@@ -20,6 +20,11 @@ already uses for `ogar-obo`/`ogar-fma` (public reference) vs `MedCare-rs`
 **Source is `https://github.com/monarch-initiative/dismech`** — the real
 upstream, Apache-2.0/CC-BY reference content, no PHI.
 
+**Update 2026-12-30: the fork is synced.** `AdaWorldAPI/dismech` and
+upstream are both at `b373d25d`, with 4,984 files in `kb/disorders/`. The
+paragraph below describes August 2026. Still compare the two heads before
+relying on the fork.
+
 **`AdaWorldAPI/dismech` (the fork) is STALE on its default branch and
 carries NO `kb/` corpus directory at all** — confirmed 2026-08-17 via a
 fresh shallow clone (`app/`, `cache/`, `data/`, `docs/`, `attic/`,
@@ -28,7 +33,8 @@ expecting the corpus. If the fork is ever needed again (e.g. to sync a
 divergent branch), check its branch list first — the default branch alone
 is not the corpus.
 
-The real corpus: `kb/disorders/*.yaml` (1,990 files as of 2026-08-17),
+The real corpus: `kb/disorders/*.yaml` (4,984 files as of 2026-12-30; 1,990
+as of 2026-08-17),
 plus sibling `kb/{comorbidities,groupings,hypotheses,modules,
 surrogate_endpoints}/` this repo does not yet consume.
 
@@ -121,6 +127,17 @@ full real corpus: **1995 diseases**, **33,458 total edges** — within
 obviously hold an unbounded per-disorder edge count, and that byte-layout
 call is deliberately left open; see `.claude/board/TECH_DEBT.md` for the
 specific decisions it blocks on.
+
+**Brought up to upstream `b373d25d` (2026-12-30).** Upstream's builder had
+gained rules since August; the port now follows them: negative treatment
+effects get their own predicates (`no_effect_on`, `worsens`) and never read as
+`targets`, `treats` is left out where the entry denies the effect, `REFUTED`
+gene records infer nothing, a gene under `genetic_context` counts for gene
+records, a regional record is not keyed by its name, and a variant can name a
+`has_regulatory_target`. Compared with upstream's own builder over all 4,984
+files (every node, edge and description): identical except *Pulpitis*, where
+upstream iterates a Python `set` and its own answer changes from run to run.
+Rerun the comparison with `examples/graph_dump.rs`.
 
 ## Open questions — not yet decided
 
